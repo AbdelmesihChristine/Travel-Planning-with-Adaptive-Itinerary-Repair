@@ -1,0 +1,7 @@
+scenario,strategy,score_mean,score_sd,visits_mean,violations,repair_success
+no_closures,fixed,26,0.0,3,0,n/a
+no_closures,adaptive,26,0.0,3,0,n/a
+random_closures,fixed,21.68,4.52,2.52,0,n/a
+random_closures,adaptive,25.52,0.5,3,0,98/98
+all_closed,fixed,17,0.0,2,0,n/a
+all_closed,adaptive,25,0.0,3,0,200/200
