@@ -14,6 +14,12 @@ To measure whether repair helps, we compare two travellers:
 - **Fixed:** keeps its original stops. It reroutes around a closure but skips any stop that no longer fits.
 - **Adaptive:** re-plans after each closure, so it can replace a stop that no longer fits.
 
+The city has two hotels (**H1**, **H2**), seven attractions (**A1**–**A7**), and travel times on each road; dashed edges are the roads that may close. On our default budget and time limit, the same closures can leave the fixed traveller with fewer visits, while adaptive repair can substitute stops and finish with a higher preference score.
+
+<p align="center">
+  <img src="City%20Graph.png" width="520" alt="City graph and fixed vs adaptive comparison on the default trip" />
+</p>
+
 ## Method
 
 **Constraints.** A plan is valid only if:
