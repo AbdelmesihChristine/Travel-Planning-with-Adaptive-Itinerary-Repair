@@ -1,4 +1,10 @@
-"""Simple demo UI.  Run:  streamlit run app.py"""
+"""Streamlit demo for constraint-based travel planning and adaptive repair.
+
+Run with: streamlit run app.py
+
+The script (below) loads the city, collects trip constraints in the sidebar,
+runs fixed vs adaptive simulations, and displays the map, metrics, and logs.
+"""
 import matplotlib.pyplot as plt
 import streamlit as st
 
@@ -9,7 +15,13 @@ LOG_ROW_WIDTH = 1040  # px; the page column is ~736px, so the logs overhang it e
 
 
 def draw_map(city, closed):
-    """City graph: grey = road, orange dashed = uncertain, red = closed."""
+    """Render the city road network as a matplotlib figure for the main page.
+
+    Used by ``st.pyplot`` so users can see node layout (hotels vs attractions),
+    edge travel times, uncertain roads, and which segments are marked closed
+    for the current scenario. Colors: grey = normal road, orange dashed =
+    uncertain, red = closed.
+    """
     pos = city["positions"]
     fig, ax = plt.subplots(figsize=(7, 4.5))
     for u, v, minutes in city["roads"]:

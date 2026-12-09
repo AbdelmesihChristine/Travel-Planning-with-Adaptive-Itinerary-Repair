@@ -15,11 +15,13 @@ MAX_STOPS = 3
 INF = float("inf")
 
 
+# Convert minutes-after-midnight to HH:MM (e.g. 570 -> 09:30).
 def to_clock(minutes):
     """570 -> '09:30'"""
     return f"{int(minutes) // 60:02d}:{int(minutes) % 60:02d}"
 
 
+# Load city data, normalize opening hours to minutes, and build an adjacency graph for routing.
 def load_city(path=Path(__file__).with_name("city.json")):
     """Load city.json and build the road graph: node -> [(next, minutes, road)]."""
     city = json.loads(Path(path).read_text())
@@ -34,23 +36,25 @@ def load_city(path=Path(__file__).with_name("city.json")):
     return city
 
 
+# One trip request object: spending/time limits, must-see stops, and weights in the objective function.
 @dataclass
 class Trip:
     """User request (hard constraints) and objective weights."""
-    budget: int = 130
-    start: int = 540          # 09:00
-    minutes: int = 243        # available time
-    required: tuple = ()      # must-see attractions
-    lam: float = 0.07         # travel-time weight
-    mu: float = 3.5           # change penalty (used only in repair)
+    budget: int = 130         # budget limit
+    start: int = 540          # start time (09:00)
+    minutes: int = 243        # available time (243 minutes)
+    required: tuple = ()      # must-see attractions (empty tuple)
+    lam: float = 0.07         # travel-time weight (default 0.07)
+    mu: float = 3.5           # change penalty (used only in repair) (default 3.5)
 
     @property
     def deadline(self):
-        return self.start + self.minutes
+        return self.start + self.minutes # deadline time (start time + available time)
 
 
 # ---------------- Shortest paths ----------------
 
+# Dijkstra: shortest drive times from one node, ignoring any roads in blocked.
 def dijkstra(city, start, blocked=()):
     """Shortest times from start, skipping blocked roads. Returns (dist, prev)."""
     dist, prev = {start: 0}, {}
@@ -66,6 +70,7 @@ def dijkstra(city, start, blocked=()):
     return dist, prev
 
 
+# After Dijkstra has found distances, this turns the prev chain into an ordered list of node ids from start to end.
 def route(city, start, end, blocked=()):
     """Shortest route start -> end as a list of nodes ([] if cut off)."""
     dist, prev = dijkstra(city, start, blocked)
@@ -77,6 +82,8 @@ def route(city, start, end, blocked=()):
     return path[::-1]
 
 
+# Precompute shortest minutes between every pair of hotels/attractions for the solver.
+# This builds one lookup table up front instead of calling Dijkstra inside every branch.
 def travel_times(city, blocked=()):
     """All-pairs travel times: times[a][b] (INF if cut off)."""
     dists = {a: dijkstra(city, a, blocked)[0] for a in city["graph"]}
@@ -85,19 +92,25 @@ def travel_times(city, blocked=()):
 
 # ---------------- COP solver ----------------
 
+# Initial state: traveller at the hotel at the start time; hotel and pass already paid.
 def start_state(city, trip, hotel):
     """Traveller at the hotel at the start time; hotel and pass already paid."""
     return {"hotel": hotel, "pos": hotel, "time": trip.start, "done": [],
             "spent": city["hotels"][hotel]["cost"] + city["transit_pass"]}
 
 
+# Try one visit order: check constraints, simulate times, and score utility (or return None).
+# Is this order in allowed?
 def evaluate(city, trip, times, state, seq, original=(), mu=0.0):
     """Schedule `seq` from `state`. Returns the plan, or None if a constraint breaks."""
     hotel, pos, now = state["hotel"], state["pos"], state["time"]
     spent, travel, schedule = state["spent"], 0, []
     for a in seq:
+        # s is the attraction data for the current stop
         s = city["attractions"][a]
+        # arrive is the time the traveller arrives at the attraction
         arrive = now + times[pos][a]
+        # begin is the time the traveller begins the attraction
         begin = max(arrive, s["opens"])                     # wait if early
         now, spent, travel, pos = begin + s["duration"], spent + s["cost"], travel + times[pos][a], a
         if now > s["closes"]:                               # opening hours
@@ -106,27 +119,19 @@ def evaluate(city, trip, times, state, seq, original=(), mu=0.0):
     back = now + times[pos][hotel]
     if spent > trip.budget or back > trip.deadline:         # budget, time
         return None
-    # Stops already completed plus the stops still being scheduled. 
-    # #So the preference sum is the whole day, not just the remaining stops.
+
     # Travel is only moving time. Waiting for a place to open is not subtracted in U;
     # it only eats the time budget.
     visited = state["done"] + list(seq)
     # U(π)=q(h)+∑p_i - λt(π) - μL(π,π_0)
-    # q(h) hotel preference
-    # p_i  attraction preference
-    # λ    Travel penalty default 0.07
-    # μ    Penalty for dropping those stops  0 on the first plan, Trip.mu (3.5) only while repairing
-    # π_0  original plan
-    # π    current plan
-    # t(π) Total travel, including the ride back to the hotel
-    # L(π,π_0) Planned stops that the new plan drops
+
     pref = city["hotels"][hotel]["pref"] + sum(city["attractions"][a]["pref"] for a in visited)
     omitted = len(set(original) - set(visited))
     travel += times[pos][hotel]
     return {"hotel": hotel, "stops": list(seq), "schedule": schedule, "cost": spent,
             "return": back, "utility": pref - trip.lam * travel - mu * omitted}
 
-# The first plan calls solve with an empty original list and mu=0
+# Backtracking search: pick up to MAX_STOPS attractions (high pref first), keep best feasible plan.
 def solve(city, trip, state, blocked=(), original=(), mu=0.0):
     """Best remaining itinerary from `state`, or None if nothing is feasible.
 
@@ -156,6 +161,7 @@ def solve(city, trip, state, blocked=(), original=(), mu=0.0):
     return best
 
 
+# Try every visit order (ground truth); main.py uses this to check solve() is optimal.
 def brute_force(city, trip, state, blocked=(), original=(), mu=0.0):
     """Exhaustive enumeration with no pruning; used to validate solve()."""
     times = travel_times(city, blocked)
@@ -167,6 +173,7 @@ def brute_force(city, trip, state, blocked=(), original=(), mu=0.0):
     return max(filter(None, plans), key=lambda p: p["utility"], default=None)
 
 
+# Day-one plan: run the solver from each hotel and return the highest-utility feasible trip.
 def plan_trip(city, trip, method=solve):
     """Initial plan: best itinerary over all hotels."""
     plans = [method(city, trip, start_state(city, trip, h)) for h in city["hotels"]]
