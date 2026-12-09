@@ -92,54 +92,128 @@ def demo():
             print(f"\n--- {r['strategy']} ---\n" + "\n".join(r["log"]))
             print(f"visited {r['visited']}, score {r['score']}, spent {r['spent']}")
 
+def constraint_checks(city, trip, state, plan):
+    """Check each hard constraint separately for validation reporting."""
+    visited = state["done"] + plan["stops"]
+    return {
+        "Budget": plan["cost"] <= trip.budget,
+        "Time deadline": plan["return"] <= trip.deadline,
+        "Opening hours": all(
+            city["attractions"][a]["opens"] <= begin
+            and end <= city["attractions"][a]["closes"]
+            for a, _, begin, end in plan["schedule"]
+        ),
+        "Must-see attractions": set(trip.required) <= set(visited),
+        f"{MAX_STOPS}-stop limit": len(visited) <= MAX_STOPS,
+    }
+
+
 def obeys_constraints(city, trip, state, plan):
     """True if a plan meets every hard constraint of the trip."""
-    visited = state["done"] + plan["stops"]
-    hours_ok = all(city["attractions"][a]["opens"] <= begin and end <= city["attractions"][a]["closes"]
-                   for a, _, begin, end in plan["schedule"])
-    return (plan["cost"] <= trip.budget and plan["return"] <= trip.deadline and hours_ok
-            and len(visited) <= MAX_STOPS and set(trip.required) <= set(visited))
+    return all(constraint_checks(city, trip, state, plan).values())
 
 
 def validate(cases=100, seed=3106):
     """Two checks on random trips, covering both first plans and mid-trip repairs:
-    1. Optimal:  the pruned solver finds the same best utility as brute-force search.
+    1. Optimal: the pruned solver finds the same best utility as brute-force search.
     2. Feasible: every plan the solver returns meets all hard constraints.
     """
+    t0 = time.perf_counter()
     city, rng = load_city(), random.Random(seed)
-    problems = []   # (trip, state, closed roads, original stops, mu)
+    problems = []
+
     for _ in range(cases):
         trip = Trip(budget=rng.randint(110, 190), minutes=rng.randint(180, 510),
                     required=tuple(rng.sample(sorted(city["attractions"]), rng.randint(0, 2))))
         state = start_state(city, trip, rng.choice(sorted(city["hotels"])))
         problems.append((trip, state, set(), (), 0.0))
         plan = solve(city, trip, state)
-        if plan and plan["stops"]:   # repair after the first stop, with random closures
+
+        if plan and plan["stops"]:
             first, _, _, end = plan["schedule"][0]
             mid = dict(state, pos=first, time=end, done=[first],
                        spent=state["spent"] + city["attractions"][first]["cost"])
             closed = {r for r in city["uncertain"] if rng.random() < 0.5}
             problems.append((trip, mid, closed, plan["stops"], trip.mu))
 
+    groups = {
+        name: {"total": 0, "optimal": 0, "found": 0, "feasible": 0}
+        for name in ("Initial planning", "Mid-trip repair")
+    }
+
+    constraint_passes = dict.fromkeys(
+        ("Budget", "Time deadline", "Opening hours",
+         "Must-see attractions", f"{MAX_STOPS}-stop limit"), 0
+    )
+
     optimal = feasible = found = 0
-    for trip, state, closed, original, mu in problems:
+
+    for i, (trip, state, closed, original, mu) in enumerate(problems, 1):
+        kind = "Mid-trip repair" if state["done"] else "Initial planning"
+        group = groups[kind]
+        group["total"] += 1
+
         best = solve(city, trip, state, closed, original, mu)
         truth = brute_force(city, trip, state, closed, original, mu)
+
         if best is None or truth is None:
-            optimal += best is truth
+            matches = best is truth
         else:
-            optimal += abs(best["utility"] - truth["utility"]) < 1e-9
-        if best:
+            matches = abs(best["utility"] - truth["utility"]) < 1e-9
+
+        optimal += matches
+        group["optimal"] += matches
+
+        if not matches:
+            print(f"[FAIL] Problem {i} ({kind}): solver does not match brute force")
+
+        if best is not None:
             found += 1
-            feasible += obeys_constraints(city, trip, state, best)
+            group["found"] += 1
+
+            checks = constraint_checks(city, trip, state, best)
+
+            for name, passed in checks.items():
+                constraint_passes[name] += passed
+
+            valid = all(checks.values())
+            feasible += valid
+            group["feasible"] += valid
+
+            if not valid:
+                failed = ", ".join(name for name, passed in checks.items() if not passed)
+                print(f"[FAIL] Problem {i} ({kind}): {failed}")
 
     print(f"Validation on {len(problems)} random problems "
           f"({cases} first plans + {len(problems) - cases} repairs)")
-    print(f"[{'PASS' if optimal == len(problems) else 'FAIL'}] Optimal:  {optimal}/{len(problems)} "
-          f"solver results match brute-force search")
-    print(f"[{'PASS' if feasible == found else 'FAIL'}] Feasible: {feasible}/{found} plans meet budget, "
-          f"time, opening hours, must-sees and the {MAX_STOPS}-stop limit")
+    print(f"Random seed: {seed}")
 
+    print(f"[{'PASS' if optimal == len(problems) else 'FAIL'}] Optimal: "
+          f"{optimal}/{len(problems)} solver results match brute-force search")
+
+    print(f"[{'PASS' if feasible == found else 'FAIL'}] Feasible: "
+          f"{feasible}/{found} plans meet all hard constraints")
+
+    print("\n--- Results by problem type ---")
+
+    for name, group in groups.items():
+        print(f"{name}: {group['total']} problems")
+        print(f"  Optimal: {group['optimal']}/{group['total']}")
+        print(f"  Feasible: {group['feasible']}/{group['found']}")
+        print(f"  No plan returned: {group['total'] - group['found']}")
+
+    print("\n--- Individual constraint checks ---")
+
+    for name, passed in constraint_passes.items():
+        status = "N/A" if not found else ("PASS" if passed == found else "FAIL")
+        print(f"[{status}] {name}: {passed}/{found}")
+
+    print("\n--- Summary ---")
+    print(f"Plans returned: {found}/{len(problems)}")
+    print(f"No plan returned: {len(problems) - found}")
+    print(f"Optimality mismatches: {len(problems) - optimal}")
+    print(f"Plans violating constraints: {found - feasible}")
+    print(f"Validation time: {time.perf_counter() - t0:.2f} seconds")
 
 SCENARIOS = [  # name, chance that each uncertain road is closed
     ("no_closures", 0.0),
